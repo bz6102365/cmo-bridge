@@ -278,6 +278,18 @@ python cmo_patrol.py --drain    # 取走自上次以来的事件（JSON 数组�
 返回 `{start,end,target,advanced_sim_seconds,real_seconds,reached_target}`，快进结束后自动暂停。
 实测：2252 单位 / 1700 接触的重剧本下，压缩档 3 实际约 **3.2~3.8 倍速**，60 仿真秒约需 18 秒真实时间。
 
+## 时间控制与倍速
+
+| 压缩档 | 实测倍速 |
+|---|---|
+| 3（15s 脉冲） | ~5× |
+| 4（coarse 1s） | ~18× |
+| **5（coarse 5s）** | **~60–75×** |
+
+- `cmo_time action=probe {seconds}` 测当前档位实际倍速，测完自动暂停；
+- `fast_forward` 默认用 **5 档**，适合跨小时推进；
+- 档位选择会写入 `.cmo_compression`，MCP 重启后仍记得。
+
 ## 上下文预算（默认精简）
 
 模型的上下文比游戏线程更稀缺。默认值故意小，要细节才展开：
@@ -291,6 +303,14 @@ python cmo_patrol.py --drain    # 取走自上次以来的事件（JSON 数组�
 | `cmo_situation` | 内部读全量，默认只回**增量**（new/changed/gone）+ 最近威胁 | `full: true` 要全量；`reset: true` 重建基线 |
 
 先看数量，再决定要不要 `limit`；能用 `cmo_situation` 就不用列表。
+
+## 读取挂载
+
+- `cmo_unit` 返回 `loadoutdbid` + `loadout`（如 `"KD-20 [CJ-10A], KG-600 DECM Pod"`）
+- `cmo_units(detail: true)` 每行带挂载
+- `cmo_arsenal` 按"机型 + 挂载"汇总全机队，规划打击前先看这个
+
+成本约 0.2ms/架（284 架一次 0.06s）。`3`=备用、`4`=维护中，都不带弹。
 
 ## 接触查询：按规模决定要不要过滤
 

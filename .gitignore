@@ -22,6 +22,7 @@ venv/
 python/patrol_events.jsonl
 python/patrol_status.json
 python/watch_snapshot.json
+python/.cmo_compression
 
 # OS / editor
 .DS_Store

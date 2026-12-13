@@ -96,7 +96,9 @@ function __cmo.sum_unit(guid, withclass)
     heading = tonumber(d.heading), speed = tonumber(d.speed),
     fuel = tostring(d.fuelstate), weapons = tostring(d.weaponstate),
     state = tostring(d.unitstate), mission = tostring(d.mission),
-    proficiency = tostring(d.proficiency), throttle = tostring(d.throttle)
+    proficiency = tostring(d.proficiency), throttle = tostring(d.throttle),
+    loadoutdbid = tonumber(d.loadoutdbid),
+    loadout = d.loadout and tostring(d.loadout.name) or nil
   }
 end
 
@@ -298,11 +300,22 @@ ALLOW_LUA = os.environ.get("CMO_ALLOW_LUA", "1") == "1"
 
 _side_cache = {"ts": 0.0, "v": None}
 _LAST_COMPRESSION = None
+_COMP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cmo_compression")
+try:
+    if os.path.exists(_COMP_FILE):
+        _LAST_COMPRESSION = int(open(_COMP_FILE, "r").read().strip())
+except Exception:
+    _LAST_COMPRESSION = None
 
 
 def _set_comp(v):
     global _LAST_COMPRESSION
     _LAST_COMPRESSION = v
+    try:
+        with open(_COMP_FILE, "w") as fh:
+            fh.write(str(v))
+    except Exception:
+        pass
 
 
 def fog_enabled():
@@ -567,6 +580,51 @@ def t_scenario(args):
     return data
 
 
+def _loadout_map(items):
+    """One Lua round-trip for N units: name -> {dbid, name}. Accepts unit dicts (guid lookup) or names."""
+    if not items:
+        return {}
+    parts = []
+    for it in items:
+        if isinstance(it, dict):
+            parts.append("{ guid = %s, name = %s }" % (
+                lua_quote(it["guid"]) if it.get("guid") else "nil",
+                lua_quote(it.get("name") or "")))
+        else:
+            parts.append("{ guid = nil, name = %s }" % lua_quote(str(it)))
+    body = "local items = {%s}\n" % ",".join(parts) + r"""
+local out = {}
+for i = 1, #items do
+  local arg = items[i].guid and { guid = items[i].guid } or { name = items[i].name }
+  local ok, u = pcall(ScenEdit_GetUnit, arg)
+  if ok and u and u.loadout then
+    local key = items[i].name
+    if key == nil or key == "" then key = tostring(u.name) end
+    out[key] = { dbid = tonumber(u.loadoutdbid), name = tostring(u.loadout.name) }
+  end
+end
+return out
+"""
+    res = LIVE.lua_json(body)
+    return res if isinstance(res, dict) else {}
+
+
+def t_arsenal(args):
+    res = t_units({"types": args.get("types", "Aircraft"),
+                   "limit": int(args.get("limit", 400))})
+    units = res.get("units", [])
+    lm = _loadout_map(units)
+    agg = {}
+    for u in units:
+        lo = lm.get(u["name"]) or {}
+        key = (u.get("class") or u.get("type"), lo.get("name") or "(no loadout)")
+        agg[key] = agg.get(key, 0) + 1
+    rows = [{"class": c, "loadout": l, "count": n}
+            for (c, l), n in sorted(agg.items(), key=lambda kv: -kv[1])]
+    return {"rows": rows[:int(args.get("max", 40))], "total": len(units),
+            "truncated": res.get("truncated")}
+
+
 def t_units(args):
     side = args.get("side", "")
     vs = visible_sides()
@@ -613,6 +671,12 @@ def t_units(args):
         keep = ("name", "class", "type", "lat", "lon", "alt", "speed", "heading",
                 "side", "dist_nm")
         units = [{k: u.get(k) for k in keep if k in u} for u in units]
+    else:
+        lm = _loadout_map(units)
+        for u in units:
+            lo = lm.get(u["name"]) or {}
+            u["loadoutdbid"] = lo.get("dbid")
+            u["loadout"] = lo.get("name")
     trunc = bool(meta.get("truncated")) or cut
     return {"units": units,
             "count": len(units),
@@ -842,7 +906,8 @@ def t_order(args):
         atk = args["attack"]
         if vs is not None:
             contact = atk.get("contact", "")
-            known = LIVE.lua_json(r"""
+            _looks_guid = bool(re.match(r"^[A-Za-z0-9_\-]{10,}$", str(contact))) and " " not in str(contact)
+            known = True if _looks_guid else LIVE.lua_json(r"""
               local hit = false
               local cs = __cmo.contacts(%s)
               for _, c in ipairs(cs) do
@@ -1229,10 +1294,29 @@ def t_time(args):
         return t_resume(args)
     if action in ("pause", "halt"):
         return t_pause(args)
+    if action in ("probe", "rate"):
+        secs = float(args.get("seconds", 8))
+        was_running = _is_running()
+        if was_running is False:
+            key_press(0x20)
+            time.sleep(0.6)
+        t0 = time.time()
+        s0 = _current_time()
+        time.sleep(secs)
+        s1 = _current_time()
+        t1 = time.time()
+        if was_running is False and _is_running():
+            key_press(0x20)
+        sim = (s1 - s0) if (s0 is not None and s1 is not None) else 0
+        real = t1 - t0
+        return {"compression": _LAST_COMPRESSION, "sim_seconds": sim,
+                "real_seconds": round(real, 1),
+                "rate": round(sim / real, 2) if real > 0 else None,
+                "paused_before": was_running is False}
     if action in ("fast_forward", "ff", "warp"):
         minutes = float(args.get("minutes", 10))
         max_real = float(args.get("max_real_seconds", 60))
-        comp = int(args.get("compression", 3))
+        comp = int(args.get("compression", 5))
         LIVE.run("local ok = pcall(function() return VP_SetTimeCompression(%d) end) return tostring(ok)" % comp)
         _set_comp(comp)
         if _is_running() is False:
@@ -1294,6 +1378,8 @@ TOOLS = [
              "lat": {"type": "number"}, "lon": {"type": "number"}, "radius_nm": {"type": "number"}},
              "required": ["lat", "lon"]},
          "limit": {"type": "integer"}}}),
+    ("cmo_arsenal", "Aggregate aircraft by class + current loadout (counts). Shows what is actually armed; server-side, cheap.",
+     {"type": "object", "properties": {"types": {"type": "string"}, "limit": {"type": "integer"}, "max": {"type": "integer"}}}),
     ("cmo_unit", "Detailed unit record by guid or exact name.",
      {"type": "object", "required": ["ref"], "properties": {"ref": {"type": "string"}}}),
     ("cmo_contacts", "Compact contact list (default 30 rows, name/type/position/assessment). detail=true adds kinematics; types filters e.g. 'Air,Surface,Sub'.",
@@ -1331,11 +1417,12 @@ TOOLS = [
          "configure": {"type": "object"},
          "threat_nm": {"type": "number"}, "types": {"type": "string"},
          "max_items": {"type": "integer"}, "contact_limit": {"type": "integer"}}}),
-    ("cmo_time", "PLAYER time control. action=status resets nothing; action=set {value} sets compression (0..5); action=fast_forward {minutes, compression?, max_real_seconds?} runs the sim until +N sim-minutes then pauses; action=resume|pause.",
+    ("cmo_time", "PLAYER time control. action=status; action=set {value} sets compression (0..5); action=probe {seconds?} measures the effective speed at the current compression; action=fast_forward {minutes, compression?, max_real_seconds?} (default compression 5) runs until +N sim-minutes then pauses; action=resume|pause.",
      {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["status", "set", "fast_forward", "resume", "pause"]},
+         "action": {"type": "string", "enum": ["status", "set", "probe", "fast_forward", "resume", "pause"]},
          "value": {"type": "integer"}, "minutes": {"type": "number"},
-         "compression": {"type": "integer"}, "max_real_seconds": {"type": "number"}}}),
+         "compression": {"type": "integer"}, "max_real_seconds": {"type": "number"},
+         "seconds": {"type": "number"}}}),
     ("cmo_pause", "Pause the simulation (posts the game's Space hotkey).",
      {"type": "object", "properties": {}}),
     ("cmo_resume", "Resume the simulation (posts the game's Space hotkey).",
@@ -1352,6 +1439,7 @@ IMPL = {
     "cmo_situation": t_situation,
     "cmo_sides": t_sides,
     "cmo_units": t_units,
+    "cmo_arsenal": t_arsenal,
     "cmo_unit": t_unit,
     "cmo_contacts": t_contacts,
     "cmo_missions": t_missions,
