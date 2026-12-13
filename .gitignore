@@ -21,6 +21,7 @@ venv/
 # Runtime state
 python/patrol_events.jsonl
 python/patrol_status.json
+python/patrol_cursor.json
 python/watch_snapshot.json
 python/.cmo_compression
 
