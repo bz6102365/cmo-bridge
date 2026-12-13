@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "cmo-adjutant": {
+      "command": "python",
+      "args": [
+        "C:/Users/Administrator/Documents/deepseek-harness/default-workspace/cmo-bridge/python/cmo_mcp.py",
+        "--mode",
+        "fog"
+      ]
+    }
+  }
+}

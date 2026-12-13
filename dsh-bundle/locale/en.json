@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "CMO adjutant",
+    "description": "Connects the Command: Modern Operations bridge: battlefield state, unit orders, pause/time control and contact alerts without screenshots.",
+    "detail": "docs/DETAIL.md"
+  }
+}

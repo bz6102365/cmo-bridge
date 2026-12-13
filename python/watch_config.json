@@ -1,0 +1,13 @@
+{
+  "report_mode": "interval",
+  "interval_s": 60,
+  "digest_minutes": 10,
+  "events": [
+    "own_loss",
+    "threat",
+    "new_contact"
+  ],
+  "threat_nm": 60,
+  "types": "Air,Surface,Sub",
+  "max_items": 8
+}

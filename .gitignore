@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Native build intermediates
+*.obj
+*.o
+*.exp
+*.lib
+*.pdb
+*.ilk
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# Runtime state
+python/patrol_events.jsonl
+python/patrol_status.json
+python/watch_snapshot.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

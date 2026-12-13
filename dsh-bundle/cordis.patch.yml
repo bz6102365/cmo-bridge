@@ -1,0 +1,14 @@
+- insert:
+    - id: cmo-adjutant
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: cmo
+        transport: stdio
+        command: 'C:\\Users\\Administrator\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe'
+        args:
+          - 'C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\cmo-bridge\\python\\cmo_mcp.py'
+          - '--mode'
+          - 'fog'
+        cwd: 'C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\cmo-bridge\\python'
+        toolCallTimeoutMs: 120000
+        failOnStartupError: true

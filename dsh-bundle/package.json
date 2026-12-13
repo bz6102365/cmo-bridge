@@ -1,0 +1,22 @@
+{
+  "name": "@local/cmo-adjutant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Connects the CMO adjutant MCP server (Command: Modern Operations bridge) to DSH.",
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
