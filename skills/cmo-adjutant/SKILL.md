@@ -42,13 +42,15 @@ Never teleport or edit memory. Every command must be something a player can do:
 
 **The human owns the clock.** Do not fast-forward or resume on your own initiative; advance the simulation (`cmo_time fast_forward`, `resume`) only when the user explicitly asks for it. Reading state, by contrast, is always fine.
 
+**Pause before you think.** Planning, analysis, target selection and order writing all happen on a paused clock: the picture you reason about must not move under you, and a running sim burns fuel and changes contacts while you draft. Pause first (`cmo_time action=pause`), plan, issue, verify, then resume only on the user's word.
+
 ## Issuing orders (the core workflow)
 
 Everything is **plotted**, never teleported: `cmo_order` builds a course; `latitude/longitude` alone is converted to a one-point course (a legal move order).
 
 ### 1. Before ordering anything
 
-1. `cmo_time action=status` — is the sim running? Pause first if you need a clean state.
+1. `cmo_time action=status` — if the sim is running, **pause it** before planning or ordering. Reason on a frozen picture, then resume after verification.
 2. `cmo_units` with `types` + `detail: true` — exact names, positions, loadouts.
 3. `cmo_arsenal` — confirm the airframes actually carry the weapon you plan to use.
 4. `cmo_contacts(detail: true)` — capture target **guids** (attack accepts a guid or an exact contact name).
