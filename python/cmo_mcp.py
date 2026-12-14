@@ -148,7 +148,8 @@ function __cmo.contacts(side, limit, types)
               side = n, name = tostring(c.name), type = tp,
               lat = tonumber(c.latitude), lon = tonumber(c.longitude),
               heading = tonumber(c.heading), speed = tonumber(c.speed),
-              altitude = tonumber(c.altitude), guid = tostring(c.guid)
+              altitude = tonumber(c.altitude), guid = tostring(c.guid),
+              posture = tostring(c.posture or "")
             }
           end)
           if ok2 then out[#out + 1] = rec end
@@ -854,6 +855,264 @@ def t_missions(args):
     return rows
 
 
+# ---------------------------------------------------------------- mission editor
+
+_MISSION_VIEW_LUA = r"""
+function __cmo.mission_view(m)
+  if m == nil then return nil end
+  local out = {}
+  local function get(k)
+    local ok, v = pcall(function() return m[k] end)
+    if ok then return v end
+    return nil
+  end
+  out.guid = tostring(get("guid") or "")
+  out.name = tostring(get("name") or "")
+  out.type = tostring(get("type") or "")
+  out.subtype = tostring(get("subtype") or "")
+  out.isactive = tostring(get("isactive") or "")
+  out.unitcount = tonumber(get("unitcount")) or 0
+  local ul = get("unitlist")
+  if type(ul) == "table" then
+    out.units = {}
+    for _, v in pairs(ul) do
+      if type(v) == "table" then out.units[#out.units + 1] = tostring(v.guid or v.name or "?")
+      else out.units[#out.units + 1] = tostring(v) end
+    end
+  end
+  if type(ul) == "table" then out.unitcount = #out.units end
+  local tl = get("targetlist")
+  if type(tl) == "table" then out.targetcount = #tl end
+  local keys, scalars = {}, {}
+  pcall(function()
+    for k, v in pairs(m) do
+      local ks = tostring(k); keys[#keys + 1] = ks
+      local tv = type(v)
+      if tv == "string" or tv == "number" or tv == "boolean" then scalars[ks] = v end
+    end
+  end)
+  table.sort(keys)
+  out.keys = keys
+  out.scalars = scalars
+  local extras = {}
+  for _, k in ipairs({"onethirdrule", "OneThirdRule", "onstation", "OnStation", "patrolzone", "PatrolZone", "prosecutionzone", "ProsecutionZone", "starttime", "endtime", "strikeMinimumTrigger", "isactive"}) do
+    local ok, v = pcall(function() return m[k] end)
+    if ok and v ~= nil then extras[k] = v end
+  end
+  out.extras = extras
+  return out
+end
+"""
+
+
+def _lua_lit(v):
+    """Python JSON value -> Lua table literal."""
+    if v is None:
+        return "nil"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return repr(v)
+    if isinstance(v, str):
+        return lua_quote(v)
+    if isinstance(v, (list, tuple)):
+        return "{" + ",".join(_lua_lit(x) for x in v) + "}"
+    if isinstance(v, dict):
+        return "{" + ",".join("[" + lua_quote(str(k)) + "]=" + _lua_lit(x)
+                              for k, x in v.items()) + "}"
+    raise TypeError("cannot encode %r as Lua" % (v,))
+
+
+def _zone_lua(zone):
+    """[[lat,lon],...] or [{lat,lon},...] -> (Lua area literal, [rp names])."""
+    tag = "mp" + os.urandom(2).hex()
+    names, items = [], []
+    for i, p in enumerate(zone):
+        if isinstance(p, dict):
+            lat, lon = p["lat"], p["lon"]
+        else:
+            lat, lon = p[0], p[1]
+        n = "%s_%d" % (tag, i + 1)
+        names.append(n)
+        items.append("{name=%s, latitude=%r, longitude=%r}" % (lua_quote(n), float(lat), float(lon)))
+    return "{" + ",".join(items) + "}", names
+
+
+def t_mission(args):
+    """Mission-editor operations: list/get/create/set/activate/deactivate/assign/unassign/targets/delete."""
+    action = (args.get("action") or "list").strip().lower()
+    vs = visible_sides()
+    side = args.get("side") or player_side()
+    if vs is not None and side not in vs:
+        raise ValueError("side '%s' is not visible to the player" % side)
+    if action in ("list", "ls"):
+        return LIVE.lua_json(_MISSION_VIEW_LUA + r"""
+          local out = {}
+          local ok, ms = pcall(ScenEdit_GetMissions, %s)
+          if ok and type(ms) == "table" then
+            for _, m in pairs(ms) do
+              local v = __cmo.mission_view(m)
+              if v then out[#out + 1] = v end
+            end
+          end
+          table.sort(out, function(a, b) return a.name < b.name end)
+          return out
+        """ % lua_quote(side))
+    name = args.get("name") or args.get("mission")
+    if not name:
+        raise ValueError("name is required for action '%s'" % action)
+    if action == "get":
+        return LIVE.lua_json(_MISSION_VIEW_LUA + r"""
+          local m = ScenEdit_GetMission(%s, %s)
+          if not m then return {found=false} end
+          local out = __cmo.mission_view(m)
+          out.found = true
+          return out
+        """ % (lua_quote(side), lua_quote(name)))
+    if action == "create":
+        mtype = (args.get("type") or "").strip().lower()
+        if not mtype:
+            raise ValueError("type is required for create (strike/patrol/support/ferry/...)")
+        opts = dict(args.get("options") or {})
+        if args.get("subtype"):
+            opts["type"] = str(args["subtype"]).lower()
+        zone = args.get("zone")
+        area_lua, names = "{}", []
+        if zone:
+            area_lua, names = _zone_lua(zone)
+            opts["zone"] = names
+        script = _MISSION_VIEW_LUA + r"""
+          local side, name = %s, %s
+          local zone_names = {%s}
+          if #zone_names > 0 then
+            local ok, r = pcall(ScenEdit_AddReferencePoint, {side=side, area=%s})
+            if not ok then return {ok=false, error=tostring(r)} end
+          end
+          local m = ScenEdit_AddMission(side, name, %s, %s)
+          if m == nil then return {ok=false, error="ScenEdit_AddMission returned nil"} end
+          ScenEdit_SetMission(side, name, {isactive=%s})
+          local m2 = ScenEdit_GetMission(side, name)
+          return {ok=true, mission=__cmo.mission_view(m2) or __cmo.mission_view(m), zone_names=zone_names}
+        """ % (lua_quote(side), lua_quote(name),
+               ",".join(lua_quote(n) for n in names), area_lua,
+               lua_quote(mtype), _lua_lit(opts),
+               "true" if args.get("active") else "false")
+        return LIVE.lua_json(script)
+    if action in ("set", "update"):
+        opts = dict(args.get("options") or {})
+        return LIVE.lua_json(_MISSION_VIEW_LUA + r"""
+          local m = ScenEdit_SetMission(%s, %s, %s)
+          local m2 = ScenEdit_GetMission(%s, %s)
+          return {ok=(m ~= nil), mission=__cmo.mission_view(m2)}
+        """ % (lua_quote(side), lua_quote(name), _lua_lit(opts),
+               lua_quote(side), lua_quote(name)))
+    if action in ("activate", "deactivate", "inactivate"):
+        want = action == "activate"
+        return LIVE.lua_json(_MISSION_VIEW_LUA + r"""
+          local m = ScenEdit_SetMission(%s, %s, {isactive=%s})
+          local m2 = ScenEdit_GetMission(%s, %s)
+          return {ok=(m ~= nil), requested=%s, mission=__cmo.mission_view(m2)}
+        """ % (lua_quote(side), lua_quote(name),
+               "true" if want else "false",
+               lua_quote(side), lua_quote(name),
+               "true" if want else "false"))
+    if action == "delete":
+        return LIVE.lua_json(r"""
+          local ok, r = pcall(ScenEdit_DeleteMission, %s, %s)
+          return {ok=ok, result=tostring(r)}
+        """ % (lua_quote(side), lua_quote(name)))
+    if action in ("assign", "unassign"):
+        units = args.get("units") or []
+        if isinstance(units, str):
+            units = [units]
+        if action == "assign":
+            return LIVE.lua_json(r"""
+              local side, name = %s, %s
+              local units = %s
+              local okn, failed = 0, {}
+              for i = 1, #units do
+                local ok, r = pcall(ScenEdit_AssignUnitToMission, units[i], name, %s)
+                if ok and r then okn = okn + 1 else failed[#failed + 1] = units[i] end
+              end
+              local m = ScenEdit_GetMission(side, name)
+              return {ok=(#failed == 0), assigned=okn, failed=failed,
+                      unitcount=(m and tonumber(m.unitcount)) or 0}
+            """ % (lua_quote(side), lua_quote(name), _lua_lit(units),
+                   "true" if args.get("escort") else "false"))
+        return LIVE.lua_json(r"""
+          local units = %s
+          local okn, failed = 0, {}
+          for i = 1, #units do
+            local ok, r = pcall(ScenEdit_SetUnit, {guid=units[i], unassign=true})
+            if ok then okn = okn + 1 else failed[#failed + 1] = units[i] end
+          end
+          return {ok=(#failed == 0), unassigned=okn, failed=failed}
+        """ % _lua_lit(units))
+    if action in ("add_targets", "remove_targets"):
+        targets = args.get("targets") or []
+        if isinstance(targets, str):
+            targets = [targets]
+        fn = "ScenEdit_AssignUnitAsTarget" if action == "add_targets" else "ScenEdit_RemoveUnitAsTarget"
+        return LIVE.lua_json(r"""
+          local targets = %s
+          local ok, r = pcall(%s, targets, %s)
+          local n = (type(r) == "table") and #r or 0
+          return {ok=ok, count=n, result=(type(r) == "table") and r or tostring(r)}
+        """ % (_lua_lit(targets), fn, lua_quote(name)))
+    raise ValueError("unknown mission action: %s" % action)
+
+
+# ---------------------------------------------------------------- EMCON doctrine
+
+def t_emcon(args):
+    """ScenEdit_SetEMCON for a Side, Mission, Group or Unit (single call, no per-unit loop)."""
+    scope = (args.get("scope") or "Unit").strip().title()
+    if scope not in ("Side", "Mission", "Group", "Unit"):
+        raise ValueError("scope must be Side, Mission, Group or Unit")
+    name = args.get("name")
+    emcon = args.get("emcon")
+    if not name or not emcon:
+        raise ValueError("name and emcon are required")
+    vs = visible_sides()
+    if vs is not None and scope == "Side" and name not in vs:
+        raise ValueError("side '%s' is not visible to the player" % name)
+    return LIVE.lua_json(r"""
+      local ok, r = pcall(ScenEdit_SetEMCON, %s, %s, %s)
+      return {ok=ok, result=tostring(r)}
+    """ % (lua_quote(scope), lua_quote(name), lua_quote(emcon)))
+
+
+# ---------------------------------------------------------------- contact posture
+
+def t_mark_hostile(args):
+    """Mark every player-side contact as hostile (Contact.posture='H'); friendly (F) left alone."""
+    side = player_side()
+    posture = (args.get("posture") or "H").upper()
+    if posture not in ("H", "N", "F", "U"):
+        raise ValueError("posture must be one of H, N, F, U")
+    return LIVE.lua_json(r"""
+      local side, target = %s, %s
+      local cs = ScenEdit_GetContacts(side) or {}
+      local changed, total = 0, 0
+      for _, c in pairs(cs) do
+        total = total + 1
+        local p = tostring(c.posture or '')
+        if p ~= target and p ~= 'F' then
+          local ok = pcall(function() c.posture = target end)
+          if ok then changed = changed + 1 end
+        end
+      end
+      local h, u, n, f, other = 0, 0, 0, 0, 0
+      local cs2 = ScenEdit_GetContacts(side) or {}
+      for _, c in pairs(cs2) do
+        local p = tostring(c.posture or '')
+        if p == 'H' then h = h + 1 elseif p == 'U' then u = u + 1 elseif p == 'N' then n = n + 1 elseif p == 'F' then f = f + 1 else other = other + 1 end
+      end
+      return {total=total, changed=changed, hostile=h, unknown=u, neutral=n, friendly=f, other=other}
+    """ % (lua_quote(side), lua_quote(posture)))
+
 def t_order(args):
     ref = args.get("unit")
     if not ref:
@@ -1429,8 +1688,26 @@ TOOLS = [
      {"type": "object", "properties": {}}),
     ("cmo_time_compression", "Set time compression via VP_SetTimeCompression.",
      {"type": "object", "required": ["value"], "properties": {"value": {"type": "integer"}}}),
+    ("cmo_mission", "Mission editor: list/get/create/set/activate/deactivate/delete/assign/unassign/add_targets/remove_targets. create defaults to INACTIVE (isactive=false); activate at the designated time. Fields follow ScenEdit mission options (patrolzone=/prosecutionZone=/onethirdrule=... via options).",
+     {"type": "object", "required": ["action"], "properties": {
+         "action": {"type": "string", "enum": ["list", "get", "create", "set", "activate", "deactivate", "delete", "assign", "unassign", "add_targets", "remove_targets"]},
+         "name": {"type": "string", "description": "mission name (or guid)"},
+         "type": {"type": "string", "description": "MissionType for create: strike, patrol, support, ferry, mining, mineclearing, cargo"},
+         "subtype": {"type": "string", "description": "mission subtype, e.g. air/AAW, land, naval, sub, SEAD"},
+         "zone": {"type": "array", "description": "for create: [[lat,lon],...] zone; reference points are created automatically", "items": {"type": "array", "items": {"type": "number"}}},
+         "options": {"type": "object", "description": "ScenEdit mission option fields (onethirdrule, onstation, ...)"},
+         "units": {"type": "array", "items": {"type": "string"}, "description": "unit guids for assign/unassign"},
+         "targets": {"type": "array", "items": {"type": "string"}, "description": "contact guids for add_targets/remove_targets"},
+         "escort": {"type": "boolean", "description": "assign as escort for a strike mission"},
+         "active": {"type": "boolean", "description": "create only: true to leave active; default false (inactive)"},
+         "side": {"type": "string"}}}),
+
     ("cmo_lua", "Escape hatch: run a Lua chunk inside the game and return its string result.",
      {"type": "object", "required": ["script"], "properties": {"script": {"type": "string"}}}),
+    ("cmo_emcon", "Set EMCON doctrine for Side / Mission / Group / Unit via ScenEdit_SetEMCON (e.g. scope=Side name=China emcon=Radar=Passive). Use for theater-wide radar silence before EMP, instead of unit-by-unit calls.",
+     {"type": "object", "required": ["scope", "name", "emcon"], "properties": {"scope": {"type": "string", "enum": ["Side", "Mission", "Group", "Unit"]}, "name": {"type": "string"}, "emcon": {"type": "string", "description": "e.g. Radar=Passive or Radar=Active;OECM=Active"}}}),
+    ("cmo_mark_hostile", "Mark all player-side contacts as hostile by setting Contact.posture=H (unknown targets stay unengaged otherwise). Friendly contacts are left alone. Call again after new contacts appear.",
+     {"type": "object", "properties": {"posture": {"type": "string", "enum": ["H", "N", "F", "U"], "description": "default H (hostile)"}}}),
 ]
 
 IMPL = {
@@ -1443,6 +1720,9 @@ IMPL = {
     "cmo_unit": t_unit,
     "cmo_contacts": t_contacts,
     "cmo_missions": t_missions,
+    "cmo_mission": t_mission,
+    "cmo_emcon": t_emcon,
+    "cmo_mark_hostile": t_mark_hostile,
     "cmo_order": t_order,
     "cmo_time": t_time,
     "cmo_alerts": t_alerts,

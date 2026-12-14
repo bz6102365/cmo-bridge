@@ -18,6 +18,17 @@ Location: `C:\Users\Administrator\Documents\deepseek-harness\default-workspace\c
 3. Health check: `cmo_status` — if it errors, the game is not running or the DLL is stale; re-inject.
 4. Default to **fog mode** (`--mode fog`) when playing; use **god mode** only for adjudication or after-action review.
 
+## Crash / autosave recovery
+
+Observed failure path: after a crash, `cmo_time action=status` returns `time:null/running:null`; the next `cmo_sides` may raise `'str' object has no attribute 'get'`, `cmo_status` returns `{"raw":"", "pid":<old pid>, "player_side":"", "sidecounts":[]}`, and `Get-Process Command` shows no process.
+
+1. Relaunch the game (Steam or `cua.getApp("steam://rungameid/<id>").launch()`). In the main-menu window, invoke **Resume From Autosave** (accessibility: `Button_ResumeGame`; use the window accessibility tree + `invoke`). The title changes to `<scenario> (Standalone Play)` when the autosave has loaded — no need to reselect the scenario.
+2. **Restart the cmo_mcp.py Python process** (kill it; DSH respawns it on the next call, and listing the tools again can take tens of seconds). The old server holds a stale `LIVE` bridge and only returns empty raw — it does not reattach by itself.
+3. The fresh server auto-injects the DLL into the new `Command.exe`. Verify `cmo_status` shows the new pid/time, then `cmo_situation reset:true`.
+4. Check the recovered sim time: autosaves live in `<game>\Scenarios\Autosaves\<scenario>\Autosave.scen` (plus 20/40/60… second ring files). The recovered picture can be tens of seconds older than the crash.
+
+Crashes were seen during high-compression `fast_forward` with a large force and many weapons in flight (cause unknown). After recovery, use compression 4 and shorter FF steps first.
+
 ## Visibility modes
 
 | mode | sees | use |
@@ -40,9 +51,51 @@ Never teleport or edit memory. Every command must be something a player can do:
 
 **Measured speed** (this machine): compression 3 ≈ 5×, 4 ≈ 18×, 5 ≈ 60–75× real time. `cmo_time action=probe` measures the current rate and pauses back; `fast_forward` defaults to compression 5. The chosen compression is persisted and survives MCP restarts.
 
+**`fast_forward` overshoots.** The returned `end` is not the time you will read next: the pause is posted after the `_is_running` probe (~2.2 s real), so the following `cmo_time action=status` typically shows 2–3 extra sim minutes. Re-read `status` after every FF and plan the next checkpoint from the actual time. Under heavy load `max_real_seconds` can expire with `reached_target:false` — just call FF again. `status` itself takes ~2.2 s because of the probe.
+
 **The human owns the clock.** Do not fast-forward or resume on your own initiative; advance the simulation (`cmo_time fast_forward`, `resume`) only when the user explicitly asks for it. Reading state, by contrast, is always fine.
 
 **Pause before you think.** Planning, analysis, target selection and order writing all happen on a paused clock: the picture you reason about must not move under you, and a running sim burns fuel and changes contacts while you draft. Pause first (`cmo_time action=pause`), plan, issue, verify, then resume only on the user's word.
+
+**Keep this skill current.** When a generic operation, command or quirk comes up that this skill does not describe, add it here in the same task (tool usage, field names, failure modes) — but never add scenario-specific data such as unit/target names, coordinates, dates or timetables.
+
+## Mission-editor first (do not micromanage every unit)
+
+Use a paused clock to pre-plan in the **Mission Editor** (`cmo_mission`) instead of hand-plotting courses for the whole fleet. Per-unit `cmo_order` (launch / course / attack) is for exceptions and small numbers only — a unit test, or when there are genuinely just a few units to nudge.
+
+1. **Create the mission while paused:** type, subtype, zone, options. `cmo_mission action=create` creates the zone's reference points itself and leaves the mission **inactive** (`isactive=false`).
+2. **Assign units by GUID** (`action=assign`) and strike targets from contact GUIDs (`action=add_targets`). With the mission inactive nobody launches or moves yet.
+3. **Verify the mission record** — `action=get`/`list` — check `isactive`, `unitcount`, `targetcount`.
+4. **At the designated time**, `cmo_mission action=activate`. Deactivate again when the window closes, or delete the finished mission. Never leave a staged mission active while still thinking: the moment the clock moves, the game starts executing it.
+5. Re-check with `cmo_mission action=get` after every change; the mission record is the checkpoint, not the instruction you just sent.
+
+Mission type values: `strike`, `patrol`, `support`, `ferry`, `mining`, `mineclearing`, `cargo`. Subtypes: strike — `air`, `land`, `sea`, `sub`; patrol — `air`/`AAW`, `naval`, `land`, `mixed`, `SEAD`, `sea`/`SeaControl`, `sub`/`ASW`. Mission settings go in `options` using the ScenEdit_SetMission field names (e.g. `onethirdrule`, `onstation`, `patrolzone`, `prosecutionZone`).
+
+### Mission-editor gotchas (measured)
+
+- For a single-aircraft AAW patrol that never launches, apply `action=set` with `{onethirdrule:false, useflightsize:false, onstation:1}` **after** create. In the measured case the one-aircraft AAW patrol did not launch until `useflightsize:false` was set, then took off within a minute. Treat options passed to `create` as unverified until readback or behaviour confirms them.
+- `isactive` reads the string `"true"` when active and `""` (empty) when inactive. Do not expect a boolean.
+- **Patrol (AAW) chases air contacts.** Even an unarmed ECW aircraft on AAW patrol went `EngagedOffensive`, Full/Flank throttle, heading at an air contact 220 km away. For pure ELINT / AEW orbits use a `support` mission (no subtype) with the same zone — the aircraft stayed `OnSupportMission` in a calm orbit. Use `patrol` only when you actually want the AI to engage.
+- `unitcount` is derived from `unitlist`; after launch the game adds auto-created `Flight ...` counter groups to `unitlist`, so the count can exceed the assigned aircraft. Read `units` (GUIDs) to verify.
+- `zone` on create is a list of `[lat,lon]` points; the tool makes the reference points (`zone_names` in the reply) itself. Strike targets go in via `action=add_targets` with **contact GUIDs**; verify `targetcount`.
+- Patrol options of interest: `onethirdrule` (default true — only 1/3 of the assigned force is kept on station), `onstation`, `useflightsize`, `usegroupsize`, `stationAltitudeAircraft` / `stationThrottleAircraft` etc. Apply them with `action=set` after create.
+- **Strike missions schedule their own launches.** After activating a strike mission with many assigned aircraft, only part of the force is airborne at first — check states repeatedly over time. Do not assume `assign`/`activate` means airborne; ground units keep `Unassigned` state with the mission field set. `onstation` is a patrol requirement: setting it to 1 can keep most of a large CAP flight on the ground; set it to the number of aircraft you want committed. Changing options mid-flight does not recall/launch immediately.
+- **`cmo_mission action=list` can hit the Lua watchdog (`__CMO_TIMEOUT__`) once many missions hold large unitlists.** Use the compact `cmo_missions` list for names/active flags and `action=get` with one mission name for detail. If `list` times out, the game is still alive — just use the lighter call.
+- Same target GUIDs can be added to several strike missions. When a contact is destroyed or lost the game drops it from every mission's targetlist and `targetcount` falls — a falling targetcount is not proof that this mission killed it; confirm in the contact list.
+- A mission's launch queue is dynamic: airborne counts keep rising for 10+ minutes after activation, and returning aircraft may relaunch later. Changing options mid-flight does not immediately launch the remainder.
+- **End-of-wave check:** `targetcount` flat for several minutes, airborne count low and mostly `RTB` / `RTB_Manual` / `Unassigned`. Then deactivate every still-active mission so the AI stops sending sorties. Record `cmo_sides().score`, remaining `[TARGET]` contacts, aircraft alive/airborne, and the loss list.
+- `score` is not monotonic — it falls when you lose aircraft. Judge a wave by both score and remaining targets, not score alone.
+- Underground command centres need many hits; the log can show heavy damage then 'fully repaired'. Do not count a target as dead until its contact disappears.
+
+### EMCON: `cmo_emcon`, not a unit-by-unit loop
+
+`ScenEdit_SetEMCON` takes a scope: `Side`, `Mission`, `Group` or `Unit`:
+`cmo_emcon({"scope":"Side","name":"China","emcon":"Radar=Passive"})`.
+One call gives theater-wide radar silence before an EMP and one call restores it. A unit-level EMCON set earlier with `cmo_order` overrides the side/mission setting — re-set those few units too. `Inherit;` may be prepended (`"Inherit;Radar=Passive"`).
+
+### Contact posture: unknown contacts will not be fired on
+
+The game fires according to the **game's own contact posture**, not the MCP heuristic `assessment` field. Unknown contacts are not engaged. When the ROE says there are no civilians and all unknown contacts are enemy, call `cmo_mark_hostile` — it sets `Contact.posture = 'H'` on every player-side contact except friendly `F`, and returns `{changed, hostile, unknown, neutral, friendly}`. Call it again after new contacts appear. `cmo_contacts(detail:true)` now exposes the raw `posture` string at script level: the Contact wrapper's `posture` field is writable (`c = ScenEdit_GetContact({side=..., guid=...}); c.posture='H'`).
 
 ## Issuing orders (the core workflow)
 
@@ -144,13 +197,42 @@ return table.concat(out, "\n")
 ### 8. Strike sequencing template
 
 ```
-pause → order launches → resume → wait for holding (fast_forward, pause at checkpoint)
-→ radar silence (AEW + ships EMCON passive)
-→ EMP / first salvo (T0) → T0+3 radars on → T0+5 cruise + ASM + ballistic
-→ SEAD and Kh-59 follow the cruise wave → visual wave +5 min
+pause → create role missions inactive → assign / targets → verify
+→ T0: activate the role missions together → fast_forward to a checkpoint → BDA
+→ next wave, else deactivate all missions and write the settlement
 ```
 
+**Optional branch — only when the scenario ROE explicitly authorises nuclear/EMP weapons:**
+
+```
+… → all radars silent (Side + Mission + unit overrides) → activate EMP strike mission(s)
+→ wait for burst → radars back Active → conventional T0 salvo
+```
+
+Most scenarios have no EMP at all. Never put an EMP step into a plan unless the briefing/ROE and the actual inventory support it; otherwise skip straight to the conventional T0 salvo.
+
 Checkpoint rules: verify each wave's `state` before the next step; never assume "ordered" means "engaged".
+
+## Mission-editor API (`cmo_mission`)
+
+| action | key args | what it does |
+|---|---|---|
+| `list` | — | all missions with `isactive`, `unitcount` |
+| `get` | `name` | one mission record |
+| `create` | `name`, `type`, `subtype`?, `zone`?, `options`?, `active`? | creates mission + zone reference points; **inactive by default** |
+| `set` | `name`, `options` | ScenEdit_SetMission option fields |
+| `activate` / `deactivate` | `name` | flip `isactive` |
+| `assign` / `unassign` | `name`, `units` (GUID array), `escort`? | attach units to / detach from a mission |
+| `add_targets` / `remove_targets` | `name`, `targets` (contact GUID array) | strike mission target list |
+| `delete` | `name` | delete the mission |
+
+```json
+{"action":"create","name":"CAP-North","type":"patrol","subtype":"AAW",
+ "zone":[[25.4,119.8],[25.8,119.9],[25.7,120.4],[25.2,120.2]],
+ "options":{"onethirdrule":false,"onstation":2}}
+```
+
+The generated zone reference-point names are returned in `zone_names`. Assign units after creating while the mission is still inactive, verify with `get`, then activate only at the scheduled time.
 
 ## Tools
 
@@ -162,7 +244,10 @@ Checkpoint rules: verify each wave's `state` before the next step; never assume 
 | `cmo_units` / `cmo_contacts` | bounded lists (`side`, `near`, `types`, `limit`) — always pass `types` |
 | `cmo_targets` | classify contacts (hostile/neutral/unknown) and rank strike priority |
 | `cmo_unit` | **single** unit detail (class/loadout/state); use for one unit only |
-| `cmo_order` | course, launch, speed, altitude, throttle, RTB, EMCON, mission, attack |
+| `cmo_order` | course, launch, speed, altitude, throttle, RTB, EMCON, mission, attack — single-unit orders; use sparingly |
+| `cmo_mission` | **Mission Editor**: list/get/create/set/activate/deactivate/delete/assign/unassign/add_targets/remove_targets. `create` defaults to **inactive** |
+| `cmo_emcon` | EMCON doctrine at Side / Mission / Group / Unit scope (`ScenEdit_SetEMCON`) — one-call radar silence |
+| `cmo_mark_hostile` | Set player-side contacts hostile (`Contact.posture='H'`); needed before the game's units will engage unknown contacts |
 | `cmo_time` | status / set compression / fast_forward N sim minutes / resume / pause |
 | `cmo_events` | event log: unread (`drain`) or window `since_minutes` + `kinds` |
 | `cmo_alerts` | subscribable delta (own_loss, threat, new_contact, lost_contact, score) |
@@ -177,6 +262,14 @@ Aircraft loadouts are readable and cheap (~0.2 ms per unit):
 - `cmo_arsenal` aggregates all aircraft by class + loadout with counts — use it to see what is actually armed before planning a strike.
 
 `3` = Reserve (no weapons), `4` = Maintenance. Never assume a platform is armed because of its type.
+
+## Unit state, weapons and force accounting
+
+- `cmo_units(detail:true)` reports `state`, `weapons` (= weaponstate) and `fuel` (= fuelstate) as **strings, not counts**: `IsWinchester` (no weapons left), `IsShotgun` (only self-defence left), `IsBingo` (bingo fuel), etc. `None` on a facility is normal and does NOT mean “no ammo”.
+- Ground SSM / rocket-artillery units stay `state=EngagedOffensive` long after firing and show `weapons=None`. Judge whether a salvo went out from `cmo_sides` score / in-flight `type:Weapon` units, not from those fields.
+- `cmo_sides().units` counts aircraft + facilities + **Weapon and Group** entries too, so it swings wildly during a big salvo. For aircraft strength use `cmo_units({types:"Aircraft"})` and `alt > 300` for airborne.
+- Typical `state` values: `Unassigned`, `OnPlottedCourse`, `OnPatrol`, `OnSupportMission`, `EngagedOffensive`, `EngagedDefensive`, `RTB`, `RTB_Manual`, `HeadingToRefuelPoint`, `Refuelling`.
+- A unit can be `Unassigned` and landed while still assigned to an active mission. Check its `mission` field separately; `state` alone is not “not tasked”.
 
 ## Full picture without paying for it twice
 
@@ -224,9 +317,10 @@ Rules that always hold:
 
 1. `cmo_scenario` → confirm objectives, timeline, ROE.
 2. `cmo_situation` → force composition and nearest contacts.
-3. Plan with `cmo_units` (filter by type/near), issue with `cmo_order` (launch + course), verify with `cmo_unit`.
-4. `cmo_time fast_forward` to the next decision point, then re-read `cmo_situation`.
+3. Plan with `cmo_units` (filter by type/near). Pre-plan missions with `cmo_mission` while paused (create inactive → assign → verify), and activate them at the designated time. Use `cmo_order` only for genuinely few units.
+4. `cmo_time fast_forward` to the next decision point — re-read `cmo_time status` for the actual (overshot) time — then re-read `cmo_situation`.
 5. Poll `cmo_events`/`cmo_alerts` for changes; don't flood with full lists.
+6. When the wave is over (targetcount flat, most aircraft RTB/landed): deactivate all active missions and record the settlement — score, remaining targets, aircraft counts, losses.
 
 ## Pitfalls (learned the hard way)
 
@@ -253,3 +347,4 @@ Rules that always hold:
 - `python/cmo_inject.py` — injector/client
 - `python/cmo_patrol.py`, `python/cmo_watch.py` — patrol and one-shot scans
 - `setup.ps1` — build + inject + selftest
+- `../cmo-tactics/SKILL.md` — companion tactical playbook (sequencing, EMCON, role-based strike packages, loss control, settlement)
