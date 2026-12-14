@@ -9,7 +9,7 @@ Drive a running CMO scenario from inside the game process: no screenshots, no im
 
 Installed as the DSH bundle `@local/cmo-adjutant`: the tools appear natively as `mcp__cmo__<tool>` (e.g. `mcp__cmo__cmo_situation`). Prefer those; the Python commands below are the fallback when the bundle is not loaded.
 
-Location: `C:\Users\Administrator\Documents\deepseek-harness\default-workspace\cmo-bridge`.
+Location: this repository (`cmo-bridge`).
 
 ## Before acting
 

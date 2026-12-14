@@ -45,7 +45,7 @@ cmo_mcp.py  ──named pipe──▶  cmo_bridge.dll (inside Command.exe)
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-默认游戏目录是 `D:\steam\steamapps\common\Command - Modern Operations`，不同请改 `-GameDir`。
+默认会在常见 Steam 安装路径下查找游戏目录；找不到时请传 `-GameDir`。
 
 重新注入（游戏重启后）：`python python\cmo_inject.py inject`。
 MCP 服务器首次调用时会自动检测并重新注入，通常无需手动处理。
@@ -105,7 +105,7 @@ cmo-bridge/dsh-bundle/
   "mcpServers": {
     "cmo-adjutant": {
       "command": "python",
-      "args": ["C:/Users/Administrator/Documents/deepseek-harness/default-workspace/cmo-bridge/python/cmo_mcp.py"]
+      "args": ["python/cmo_mcp.py", "--mode", "fog"]
     }
   }
 }

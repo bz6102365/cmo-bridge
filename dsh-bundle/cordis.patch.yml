@@ -4,11 +4,12 @@
       config:
         serverName: cmo
         transport: stdio
-        command: 'C:\\Users\\Administrator\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe'
+        # Replace <CMO_BRIDGE_ROOT> with this repo's absolute path after install.
+        command: 'python'
         args:
-          - 'C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\cmo-bridge\\python\\cmo_mcp.py'
+          - '<CMO_BRIDGE_ROOT>/python/cmo_mcp.py'
           - '--mode'
           - 'fog'
-        cwd: 'C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\cmo-bridge\\python'
+        cwd: '<CMO_BRIDGE_ROOT>/python'
         toolCallTimeoutMs: 120000
         failOnStartupError: true

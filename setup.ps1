@@ -1,10 +1,22 @@
 # CMO Adjutant - build the injected bridge DLL, attach it, run a self-test.
 param(
-    [string]$GameDir = "D:\steam\steamapps\common\Command - Modern Operations",
+    [string]$GameDir = "",
     [switch]$NoInject
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $GameDir) {
+    $candidates = @(
+        (Join-Path ${env:ProgramFiles(x86)} "Steam\steamapps\common\Command - Modern Operations"),
+        (Join-Path $env:ProgramFiles "Steam\steamapps\common\Command - Modern Operations")
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { $GameDir = $c; break }
+    }
+    if (-not $GameDir) {
+        throw "CMO game dir not found; pass -GameDir '...\Command - Modern Operations'"
+    }
+}
 $src = Join-Path $root "native\src"
 $build = Join-Path $root "build"
 New-Item -ItemType Directory -Force -Path $build | Out-Null

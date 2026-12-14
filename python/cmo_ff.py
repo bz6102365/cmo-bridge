@@ -1,5 +1,5 @@
-import sys, json, math, time
-sys.path.insert(0, r'C:\Users\Administrator\Documents\deepseek-harness\default-workspace\cmo-bridge\python')
+import os, sys, json, math, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cmo_mcp as m
 m.MODE = 'fog'; m.ALLOW_LUA = False
 target = int(sys.argv[1])

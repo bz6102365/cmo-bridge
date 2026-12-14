@@ -17,7 +17,7 @@ python cmo_mcp.py --mode fog
 
 1. `Command.exe` 正在运行且已载入剧本。
 2. 桥接 DLL 已注入：`python cmo_inject.py inject`（MCP 首次调用会自动注入）。
-3. 路径写死在 `cordis.patch.yml` 中；换机器或换 DSH 运行时后需要改 `command`/`args`。
+3. 安装前把 `cordis.patch.yml` 里的 `<CMO_BRIDGE_ROOT>` 换成本机仓库绝对路径；换机器后同样要改。
 
 ## 提供的工具
 
