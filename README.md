@@ -96,7 +96,28 @@ cmo-bridge/dsh-bundle/
 
 安装：`plugin_manager action=install_bundle target=<bundle 绝对路径>`。装好后工具以 `mcp__cmo__*` 出现在模型工具列表里。
 
-改连接参数（例如从 fog 换 god、换 Python 路径）：编辑 `dsh-bundle/cordis.patch.yml` 后重新 `install_bundle`。
+改连接参数（例如从 fog 换 god、换 Python 路径）：在 profile 的 `cordis.patch.yml` 里覆盖（见下）或改模板后重新 `install_bundle`。
+
+**模板占位符不会自动替换。** `dsh-bundle/cordis.patch.yml` 里的 `<CMO_BRIDGE_ROOT>` 和 `command: 'python'` 只是安装模板；`@local/cmo-adjutant` 是 link 到仓库的，DSH 直接读这份模板。若安装后出现 `mcp-client(cmo): initial connection or tool synchronization failed`（`plugin_manager list_plugins` 中该行 `fiberPhase: failed`），通常就是占位符没换——`cwd`/`args` 指向了不存在的 `<CMO_BRIDGE_ROOT>/python`。
+
+修复时**不要把机器绝对路径写回 tracked 模板**（会再次污染仓库）。在 **profile 的 `cordis.patch.yml`** 末尾追加一条同 id 的覆盖层；该层 `config` 是整块替换，所以 `serverName`、`transport`、`command`、`args`、`cwd` 都要写全：
+
+```yaml
+- id: cmo-adjutant
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: cmo
+    transport: stdio
+    command: '<python.exe 的绝对路径>'
+    args: ['<repo>/python/cmo_mcp.py', '--mode', 'fog']
+    cwd: '<repo>/python'
+    toolCallTimeoutMs: 120000
+    failOnStartupError: true
+```
+
+应用后重新加载：`plugin_manager action=set_bundle target=@local/cmo-adjutant enabled:false`，再 `enabled:true`（或重启 DSH）。验证：`list_plugins` 中 cmo-adjutant 的 `fiberPhase: active`，并且 `cmo_status` 工具能返回——未开游戏时返回 `ERROR: Command.exe is not running` 也说明 MCP 已连上。
+
+改连接参数（例如从 fog 换 god、换 Python 路径）：编辑这条 profile 覆盖层后重新加载即可。
 
 ## 通用 MCP 配置
 

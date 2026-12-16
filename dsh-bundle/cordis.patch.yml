@@ -4,7 +4,9 @@
       config:
         serverName: cmo
         transport: stdio
-        # Replace <CMO_BRIDGE_ROOT> with this repo's absolute path after install.
+# TEMPLATE ONLY: <CMO_BRIDGE_ROOT> and command 'python' must be resolved for the machine.
+# Do not commit machine paths; add an id: cmo-adjutant override in the DSH profile cordis.patch.yml
+# (see README 'DSH 插件' section). This unrendered template alone cannot start the MCP server.
         command: 'python'
         args:
           - '<CMO_BRIDGE_ROOT>/python/cmo_mcp.py'
