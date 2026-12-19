@@ -49,9 +49,9 @@ Never teleport or edit memory. Every command must be something a player can do:
 - pause / resume = the game's Space hotkey via posted window message
 - time compression = `VP_SetTimeCompression` (0=1s,1=2s,2=5s,3=15s,4/5=coarse)
 
-**Measured speed** (this machine): compression 3 ≈ 5×, 4 ≈ 18×, 5 ≈ 60–75× real time. `cmo_time action=probe` measures the current rate and pauses back; `fast_forward` defaults to compression 5. The chosen compression is persisted and survives MCP restarts.
+**Measured speed** is workload-dependent (small scenarios can run hundreds× faster than big ones). `cmo_time action=probe` measures the current rate and pauses back; `fast_forward` adapts compression to stop on target. The chosen compression is persisted and survives MCP restarts.
 
-**`fast_forward` overshoots.** The returned `end` is not the time you will read next: the pause is posted after the `_is_running` probe (~2.2 s real), so the following `cmo_time action=status` typically shows 2–3 extra sim minutes. Re-read `status` after every FF and plan the next checkpoint from the actual time. Under heavy load `max_real_seconds` can expire with `reached_target:false` — just call FF again. `status` itself takes ~2.2 s because of the probe.
+**`fast_forward` is adaptive and should stop on target.** It caps the bulk compression at 4, drops to 3 when the remaining sim time is ≤180 s, polls the clock every 50 ms, then posts Space *immediately* and confirms pause by stable clock samples instead of calling the 2.2 s `_is_running()` probe. Read `overshoot_seconds`, `paused_confirmed`, `reached_target`: normally overshoot is 0–1 s and `paused_confirmed:true`; if `paused_confirmed:false`, do not blindly resume. `max_real_seconds` can still expire with `reached_target:false` — call FF again. `probe` also stops immediately now and returns `paused_confirmed` + `end_time`.
 
 **The human owns the clock.** Do not fast-forward or resume on your own initiative; advance the simulation (`cmo_time fast_forward`, `resume`) only when the user explicitly asks for it. Reading state, by contrast, is always fine.
 
@@ -138,6 +138,8 @@ cmo_order({
 ```
 
 The write-back includes `set` and `after` (lat/lon/alt/speed/heading) — read it to confirm the order stuck.
+
+- **Sustained speed/depth gotcha:** `speed`/`throttle`/`altitude` alone may look applied in `after` but revert on the next tick (the engine goes back to Cruise or its prior depth). Pass `manualthrottle:"Full"`, `manualspeed`, and/or `manualaltitude:-300`; these are now passed through by `cmo_order`. Verify after a short time step, not just the immediate write-back. Example: `{unit:"K 117 Bryansk", manualthrottle:"Flank", manualaltitude:-300}`.
 
 ### 4. Attack template
 
@@ -248,6 +250,7 @@ The generated zone reference-point names are returned in `zone_names`. Assign un
 | `cmo_mission` | **Mission Editor**: list/get/create/set/activate/deactivate/delete/assign/unassign/add_targets/remove_targets. `create` defaults to **inactive** |
 | `cmo_emcon` | EMCON doctrine at Side / Mission / Group / Unit scope (`ScenEdit_SetEMCON`) — one-call radar silence |
 | `cmo_mark_hostile` | Set player-side contacts hostile (`Contact.posture='H'`); needed before the game's units will engage unknown contacts |
+| `cmo_special_action` | `list` / `execute` scenario Special Actions (`ScenEdit_GetSpecialAction` / `ScenEdit_ExecuteSpecialAction`) — the player's Special Actions menu, scriptable |
 | `cmo_time` | status / set compression / fast_forward N sim minutes / resume / pause |
 | `cmo_events` | event log: unread (`drain`) or window `since_minutes` + `kinds` |
 | `cmo_alerts` | subscribable delta (own_loss, threat, new_contact, lost_contact, score) |
@@ -318,7 +321,7 @@ Rules that always hold:
 1. `cmo_scenario` → confirm objectives, timeline, ROE.
 2. `cmo_situation` → force composition and nearest contacts.
 3. Plan with `cmo_units` (filter by type/near). Pre-plan missions with `cmo_mission` while paused (create inactive → assign → verify), and activate them at the designated time. Use `cmo_order` only for genuinely few units.
-4. `cmo_time fast_forward` to the next decision point — re-read `cmo_time status` for the actual (overshot) time — then re-read `cmo_situation`.
+4. `cmo_time fast_forward` to the next decision point — re-read `cmo_time status` for the actual time (verify `overshoot_seconds`≈0) — then re-read `cmo_situation`.
 5. Poll `cmo_events`/`cmo_alerts` for changes; don't flood with full lists.
 6. When the wave is over (targetcount flat, most aircraft RTB/landed): deactivate all active missions and record the settlement — score, remaining targets, aircraft counts, losses.
 
