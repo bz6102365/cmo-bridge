@@ -1120,6 +1120,36 @@ def t_emcon(args):
     """ % (lua_quote(scope), lua_quote(name), lua_quote(emcon)))
 
 
+# ---------------------------------------------------------------- special actions
+
+def t_special_action(args):
+    """List or execute a player-triggerable CMO special action."""
+    action = (args.get("action") or "list").lower()
+    if action in ("list", "ls"):
+        return LIVE.lua_json(r"""
+          local r = ScenEdit_GetSpecialAction({side=%s, mode='list'}) or {}
+          local out = {}
+          for k, a in pairs(r) do
+            if type(a) == 'table' then
+              local act = a.isActive; if act == nil then act = a.IsActive end
+              local rep = a.isRepeatable; if rep == nil then rep = a.IsRepeatable end
+              out[#out + 1] = {guid=tostring(a.guid or k), name=tostring(a.name or ''), isactive=act, isrepeatable=rep, description=tostring(a.description or ''):sub(1, 200)}
+            end
+          end
+          table.sort(out, function(a, b) return a.name < b.name end)
+          return {actions=out, count=#out}
+        """ % lua_quote(player_side()))
+    if action in ("execute", "run", "do"):
+        name = args.get("name") or args.get("id")
+        if not name:
+            raise ValueError("name or id is required")
+        return LIVE.lua_json(r"""
+          local ok, r = pcall(ScenEdit_ExecuteSpecialAction, %s)
+          return {ok=ok, result=tostring(r)}
+        """ % lua_quote(name))
+    raise ValueError("unknown special action: %s" % action)
+
+
 # ---------------------------------------------------------------- contact posture
 
 def t_mark_hostile(args):
@@ -1666,39 +1696,52 @@ def t_time(args):
         if minutes * 60 <= 180:
             comp = min(comp, 3)
         _live_compression(comp)
-        if _is_running() is False:
+        running_before = _is_running()
+        if running_before is None:
+            raise RuntimeError("cannot read sim time")
+        if running_before is False:
             key_press(0x20)
             time.sleep(0.15)
-        start = _current_time()
-        if start is None:
-            raise RuntimeError("cannot read sim time")
-        target = start + int(minutes * 60)
-        t0 = time.time()
-        cur = start
-        used_comp = comp
-        while time.time() - t0 < max_real:
-            cur = _current_time() or cur
-            if cur >= target:
-                break
-            if used_comp > 3 and target - cur <= 180:
-                if _live_compression(3):
-                    used_comp = 3
-                continue
-            time.sleep(0.05)
-        # Stop immediately with Space and poll for a stable clock. Never sleep
-        # a fixed interval while the clock is still running.
-        stop = _quick_pause()
-        if stop.get("time") is not None:
-            cur = stop["time"]
-        if stop.get("paused"):
-            _live_compression(requested)
-        return {"start": start, "end": cur, "target": target,
-                "advanced_sim_seconds": cur - start,
-                "real_seconds": round(time.time() - t0, 1),
-                "reached_target": cur >= target,
-                "compression": requested, "bulk_compression": used_comp,
-                "overshoot_seconds": max(0, cur - target),
-                "paused_confirmed": bool(stop.get("paused"))}
+        # From here on the clock is live. Guarantee a pause even if a time read
+        # returns nothing (this happened once after a special-action message box).
+        stop = None
+        try:
+            start = _current_time()
+            if start is None:
+                raise RuntimeError("cannot read sim time after resuming; simulation will be paused")
+            target = start + int(minutes * 60)
+            t0 = time.time()
+            cur = start
+            used_comp = comp
+            while time.time() - t0 < max_real:
+                cur = _current_time() or cur
+                if cur >= target:
+                    break
+                if used_comp > 3 and target - cur <= 180:
+                    if _live_compression(3):
+                        used_comp = 3
+                    continue
+                time.sleep(0.05)
+            # Stop immediately with Space and poll for a stable clock. Never sleep
+            # a fixed interval while the clock is still running.
+            stop = _quick_pause()
+            if stop.get("time") is not None:
+                cur = stop["time"]
+            if stop.get("paused"):
+                _live_compression(requested)
+            return {"start": start, "end": cur, "target": target,
+                    "advanced_sim_seconds": cur - start,
+                    "real_seconds": round(time.time() - t0, 1),
+                    "reached_target": cur >= target,
+                    "compression": requested, "bulk_compression": used_comp,
+                    "overshoot_seconds": max(0, cur - target),
+                    "paused_confirmed": bool(stop.get("paused"))}
+        finally:
+            if stop is None or not stop.get("paused"):
+                try:
+                    _quick_pause()
+                except Exception:
+                    pass
     raise ValueError("unknown action: %s" % action)
 
 
@@ -1810,6 +1853,8 @@ TOOLS = [
      {"type": "object", "required": ["script"], "properties": {"script": {"type": "string"}}}),
     ("cmo_emcon", "Set EMCON doctrine for Side / Mission / Group / Unit via ScenEdit_SetEMCON (e.g. scope=Side name=China emcon=Radar=Passive). Use for theater-wide radar silence before EMP, instead of unit-by-unit calls.",
      {"type": "object", "required": ["scope", "name", "emcon"], "properties": {"scope": {"type": "string", "enum": ["Side", "Mission", "Group", "Unit"]}, "name": {"type": "string"}, "emcon": {"type": "string", "description": "e.g. Radar=Passive or Radar=Active;OECM=Active"}}}),
+    ("cmo_special_action", "List player-triggerable CMO special actions (ScenEdit_GetSpecialAction) or execute one by name/guid (ScenEdit_ExecuteSpecialAction) — the same player action as the Special Actions menu. Use list first; execute only when its in-game conditions are met.",
+     {"type": "object", "required": ["action"], "properties": {"action": {"type": "string", "enum": ["list", "execute"]}, "name": {"type": "string"}}}),
     ("cmo_mark_hostile", "Mark all player-side contacts as hostile by setting Contact.posture=H (unknown targets stay unengaged otherwise). Friendly contacts are left alone. Call again after new contacts appear.",
      {"type": "object", "properties": {"posture": {"type": "string", "enum": ["H", "N", "F", "U"], "description": "default H (hostile)"}}}),
 ]
@@ -1826,6 +1871,7 @@ IMPL = {
     "cmo_missions": t_missions,
     "cmo_mission": t_mission,
     "cmo_emcon": t_emcon,
+    "cmo_special_action": t_special_action,
     "cmo_mark_hostile": t_mark_hostile,
     "cmo_order": t_order,
     "cmo_time": t_time,

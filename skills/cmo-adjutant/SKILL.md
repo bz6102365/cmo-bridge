@@ -250,6 +250,7 @@ The generated zone reference-point names are returned in `zone_names`. Assign un
 | `cmo_mission` | **Mission Editor**: list/get/create/set/activate/deactivate/delete/assign/unassign/add_targets/remove_targets. `create` defaults to **inactive** |
 | `cmo_emcon` | EMCON doctrine at Side / Mission / Group / Unit scope (`ScenEdit_SetEMCON`) — one-call radar silence |
 | `cmo_mark_hostile` | Set player-side contacts hostile (`Contact.posture='H'`); needed before the game's units will engage unknown contacts |
+| `cmo_special_action` | `list` / `execute` scenario Special Actions (`ScenEdit_GetSpecialAction` / `ScenEdit_ExecuteSpecialAction`) — the player's Special Actions menu, scriptable |
 | `cmo_time` | status / set compression / fast_forward N sim minutes / resume / pause |
 | `cmo_events` | event log: unread (`drain`) or window `since_minutes` + `kinds` |
 | `cmo_alerts` | subscribable delta (own_loss, threat, new_contact, lost_contact, score) |
