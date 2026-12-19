@@ -472,6 +472,48 @@ def _scen_folder():
     return ""
 
 
+def _norm_scen_title(value):
+    """Normalize a scenario title for case/whitespace-insensitive matching."""
+    return " ".join((value or "").split()).casefold()
+
+
+def _read_scen_title(path):
+    """Return ScenTitle from a .scen file without loading the whole XML tree."""
+    try:
+        for _event, elem in ET.iterparse(path, events=("end",)):
+            if elem.tag == "ScenTitle":
+                return (elem.text or "").strip()
+            elem.clear()
+    except (OSError, ET.ParseError):
+        return ""
+    return ""
+
+
+def _pick_scenario_file(cands, title):
+    """Resolve the live scenario to a .scen by comparing its ScenTitle.
+
+    Scenario file names are not reliable: the live title can include a year
+    (e.g. "Delta Force, 2017") while the file is "1. Delta Force.scen".
+    Never fall back to newest mtime: that silently returns another scenario's
+    dossier (e.g. Snoopy, 1969).  Returns (path, match_kind).
+    """
+    want = _norm_scen_title(title)
+    if not want:
+        if len(cands) == 1:
+            return cands[0], "only_candidate"
+        raise RuntimeError("cannot determine current scenario title; refusing to guess from file mtime")
+    matches = [c for c in cands if _norm_scen_title(_read_scen_title(c)) == want]
+    if len(matches) == 1:
+        return matches[0], "ScenTitle"
+    if not matches:
+        raise RuntimeError(
+            "no .scen file has ScenTitle %r (checked %d candidates); refusing mtime fallback"
+            % (title, len(cands)))
+    raise RuntimeError(
+        "ScenTitle %r is ambiguous: %s"
+        % (title, "; ".join(os.path.basename(c) for c in matches)))
+
+
 def t_scenario(args):
     folder = _scen_folder()
     if not folder:
@@ -488,15 +530,8 @@ def t_scenario(args):
                 cands.append(os.path.join(root, f))
     if not cands:
         raise RuntimeError("no .scen file under %s" % folder)
-    chosen = None
-    if title:
-        for c in cands:
-            if title.lower() in os.path.basename(c).lower():
-                chosen = c
-                break
-    if not chosen:
-        chosen = max(cands, key=lambda p: os.path.getmtime(p))
-    key = (chosen, os.path.getmtime(chosen))
+    chosen, match_kind = _pick_scenario_file(cands, title)
+    key = (chosen, os.path.getmtime(chosen), match_kind, _norm_scen_title(title))
     if _SCEN_CACHE["key"] == key:
         return _SCEN_CACHE["data"]
 
@@ -562,6 +597,7 @@ def t_scenario(args):
         "game_build": game_build,
         "scenario_folder": folder,
         "scenario_file": chosen,
+        "scenario_file_match": match_kind,
         "scenario_date": g("ScenDate"),
         "date_time": date_time,
         "duration": duration,
