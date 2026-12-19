@@ -296,21 +296,21 @@ python cmo_patrol.py --drain    # 取走自上次以来的事件（JSON 数组�
 {"name":"cmo_time","arguments":{"action":"fast_forward","minutes":30,"compression":3,"max_real_seconds":120}}
 ```
 
-返回 `{start,end,target,advanced_sim_seconds,real_seconds,reached_target}`，快进结束后自动暂停。
-实测：2252 单位 / 1700 接触的重剧本下，压缩档 3 实际约 **3.2~3.8 倍速**，60 仿真秒约需 18 秒真实时间。
+返回 `{start,end,target,advanced_sim_seconds,real_seconds,reached_target,overshoot_seconds,compression,bulk_compression,paused_confirmed}`，快进结束后自动暂停。倍速随剧本规模变化很大（同一台机器小剧本可快数百倍），不要写死常数。
+`fast_forward` 现为**自适应**：压缩档上限 4，距目标还剩 ≤180 仿真秒时降到 3；每 50 ms 读时钟，到点立即发 Space 并检查时钟是否稳定，不再在运行中调用 2.2 s 的 `_is_running()` 探针（旧版的主要超调来源）。`probe` 也改为测量后立即暂停，返回 `paused_confirmed` 和 `end_time`；`t_pause` 先做 0.25 s 短探测，避免高倍速下等 2.2 s 才按键。
 
 **思考与规划时先暂停**：分析、选目标、写下指令都要在暂停状态下做——画面不会在推理中途移动，也不会白白烧油；下完、验证完再按主人口令恢复。
 
 ## 时间控制与倍速
 
-| 压缩档 | 实测倍速 |
+| 压缩档 | 历史参考倍速（随负载/剧本规模变化很大） |
 |---|---|
 | 3（15s 脉冲） | ~5× |
 | 4（coarse 1s） | ~18× |
 | **5（coarse 5s）** | **~60–75×** |
 
 - `cmo_time action=probe {seconds}` 测当前档位实际倍速，测完自动暂停；
-- `fast_forward` 默认用 **5 档**，适合跨小时推进；
+- `fast_forward` 的 `compression` 仅指定期望档位，内部上限 4、接近目标自动降到 3，避免跨小时快进时超调；
 - 档位选择会写入 `.cmo_compression`，MCP 重启后仍记得。
 
 ## 上下文预算（默认精简）

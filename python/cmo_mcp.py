@@ -1154,7 +1154,8 @@ def t_order(args):
     if not ref:
         raise ValueError("unit is required")
     sets = []
-    for k in ("altitude", "heading", "speed", "throttle", "name", "proficiency"):
+    for k in ("altitude", "heading", "speed", "throttle", "name", "proficiency",
+              "manualthrottle", "manualspeed", "manualaltitude", "forceSpeed"):
         if k in args and args[k] is not None:
             v = args[k]
             sets.append("%s=%s" % (k, lua_quote(v) if isinstance(v, str) else v))
@@ -1230,18 +1231,27 @@ def _current_time():
         return None
 
 
-def _is_running():
-    """Two samples 1.1s apart: the sim clock advances only while running."""
+def _is_running(wait=2.2):
+    """Return True as soon as the sim clock advances (poll), False if it stays still."""
     t1 = _current_time()
-    time.sleep(2.2)
-    t2 = _current_time()
-    if t1 is None or t2 is None:
+    if t1 is None:
         return None
-    return t2 > t1
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        time.sleep(0.05)
+        t2 = _current_time()
+        if t2 is None:
+            return None
+        if t2 > t1:
+            return True
+    return False
 
 
 def t_pause(args):
-    running = _is_running()
+    # A short probe catches a hot clock without sleeping through 2.2 s of extra sim time.
+    running = _is_running(wait=0.25)
+    if running is not True:
+        running = _is_running()
     if running is False:
         return {"changed": False, "reason": "already paused", "running": False}
     res = key_press(0x20)
@@ -1272,6 +1282,39 @@ def key_press(vk):
     time.sleep(0.03)
     u.PostMessageW(main, 0x0101, vk, 0xC03D0001)  # WM_KEYUP
     return {"posted": True, "vk": vk, "hwnd": main}
+
+
+def _live_compression(value):
+    """Apply a CMO time-compression level and remember it."""
+    out = LIVE.run("local ok = pcall(function() return VP_SetTimeCompression(%d) end) return tostring(ok)" % int(value))
+    if out == "true":
+        _set_comp(int(value))
+        return True
+    return False
+
+
+def _quick_pause():
+    """Press Space and confirm the sim clock stops by polling it in 50 ms steps.
+
+    This avoids any fixed sleeping probe while the simulation is live. At high
+    compression a fixed wait is enough for a large uncontrolled overshoot; this
+    returns as soon as the clock is stable.
+    """
+    key_press(0x20)
+    last = _current_time()
+    same = 0
+    for _ in range(40):
+        time.sleep(0.05)
+        cur = _current_time()
+        if cur is not None and cur == last:
+            same += 1
+            if same >= 3:
+                return {"paused": True, "time": cur}
+        else:
+            same = 0
+        if cur is not None:
+            last = cur
+    return {"paused": False, "time": last}
 
 
 def _enum_windows():
@@ -1594,47 +1637,68 @@ def t_time(args):
         was_running = _is_running()
         if was_running is False:
             key_press(0x20)
-            time.sleep(0.6)
+            time.sleep(0.15)
         t0 = time.time()
         s0 = _current_time()
         time.sleep(secs)
         s1 = _current_time()
         t1 = time.time()
-        if was_running is False and _is_running():
-            key_press(0x20)
+        stop = None
+        if was_running is False:
+            # Pause as soon as the measurement ends; never add a fixed running wait
+            # here, which was the old source of extra simulation time.
+            stop = _quick_pause()
         sim = (s1 - s0) if (s0 is not None and s1 is not None) else 0
         real = t1 - t0
         return {"compression": _LAST_COMPRESSION, "sim_seconds": sim,
                 "real_seconds": round(real, 1),
                 "rate": round(sim / real, 2) if real > 0 else None,
-                "paused_before": was_running is False}
+                "paused_before": was_running is False,
+                "paused_confirmed": bool(stop and stop.get("paused")),
+                "end_time": stop.get("time") if stop else s1}
     if action in ("fast_forward", "ff", "warp"):
         minutes = float(args.get("minutes", 10))
         max_real = float(args.get("max_real_seconds", 60))
-        comp = int(args.get("compression", 5))
-        LIVE.run("local ok = pcall(function() return VP_SetTimeCompression(%d) end) return tostring(ok)" % comp)
-        _set_comp(comp)
+        requested = max(0, min(5, int(args.get("compression", 5))))
+        # Coarse 1s/5s modes can advance hundreds of sim-seconds between polls on
+        # a small scenario. Cap the bulk at 4 and drop to 3 near the target.
+        comp = min(requested, 4)
+        if minutes * 60 <= 180:
+            comp = min(comp, 3)
+        _live_compression(comp)
         if _is_running() is False:
             key_press(0x20)
-            time.sleep(0.6)
+            time.sleep(0.15)
         start = _current_time()
         if start is None:
             raise RuntimeError("cannot read sim time")
         target = start + int(minutes * 60)
         t0 = time.time()
         cur = start
+        used_comp = comp
         while time.time() - t0 < max_real:
             cur = _current_time() or cur
             if cur >= target:
                 break
-            time.sleep(0.5)
-        if _is_running():
-            key_press(0x20)
+            if used_comp > 3 and target - cur <= 180:
+                if _live_compression(3):
+                    used_comp = 3
+                continue
+            time.sleep(0.05)
+        # Stop immediately with Space and poll for a stable clock. Never sleep
+        # a fixed interval while the clock is still running.
+        stop = _quick_pause()
+        if stop.get("time") is not None:
+            cur = stop["time"]
+        if stop.get("paused"):
+            _live_compression(requested)
         return {"start": start, "end": cur, "target": target,
                 "advanced_sim_seconds": cur - start,
                 "real_seconds": round(time.time() - t0, 1),
                 "reached_target": cur >= target,
-                "compression": comp}
+                "compression": requested, "bulk_compression": used_comp,
+                "overshoot_seconds": max(0, cur - target),
+                "paused_confirmed": bool(stop.get("paused"))}
     raise ValueError("unknown action: %s" % action)
 
 
@@ -1689,6 +1753,10 @@ TOOLS = [
          "latitude": {"type": "number"}, "longitude": {"type": "number"},
          "altitude": {"type": "number"}, "heading": {"type": "number"}, "speed": {"type": "number"},
          "throttle": {"type": "string"}, "mission": {"type": "string"}, "rtb": {"type": "boolean"},
+         "manualthrottle": {"description": "manual throttle preset (FullStop|Loiter|Cruise|Full|Flank); persists unlike throttle/speed alone"},
+         "manualspeed": {"description": "manual speed value or current (persists)"},
+         "manualaltitude": {"description": "manual desired altitude/depth in metres (persists)"},
+         "forceSpeed": {"type": "boolean"},
          "launch": {"type": "boolean", "description": "launch from base (player action)"},
          "emcon": {"type": "string"},
          "course": {"type": "array", "items": {"type": "object", "properties": {
@@ -1712,7 +1780,7 @@ TOOLS = [
          "configure": {"type": "object"},
          "threat_nm": {"type": "number"}, "types": {"type": "string"},
          "max_items": {"type": "integer"}, "contact_limit": {"type": "integer"}}}),
-    ("cmo_time", "PLAYER time control. action=status; action=set {value} sets compression (0..5); action=probe {seconds?} measures the effective speed at the current compression; action=fast_forward {minutes, compression?, max_real_seconds?} (default compression 5) runs until +N sim-minutes then pauses; action=resume|pause.",
+    ("cmo_time", "PLAYER time control. action=status; action=set {value} sets compression (0..5); action=probe {seconds?} measures effective speed and pauses back; action=fast_forward {minutes, compression?, max_real_seconds?} runs until +N sim-minutes then pauses with adaptive compression (bulk capped at 4, drops to 3 near target, immediate Space + clock-stability check to avoid overshoot); action=resume|pause.",
      {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["status", "set", "probe", "fast_forward", "resume", "pause"]},
          "value": {"type": "integer"}, "minutes": {"type": "number"},
